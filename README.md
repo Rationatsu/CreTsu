@@ -27,7 +27,9 @@ CreTsu provides a lightweight drawing and animation workflow with custom shaders
 - **Media Assets**: SVG UI/blend icons (`assets/icons/`), MP3/BIN sound effects (`assets/sfx/`), and OGV video assets (`assets/intro_bg.ogv`, `assets/splash/splash.ogv`)[span_13](start_span)[span_13](end_span)
 
 <details>
+
 <summary>Project Structure</summary>
+
 
 ```text
 .
@@ -123,6 +125,7 @@ Portions and references from ProCraft are licensed under the MIT License (LICENS
 The Inter font family (assets/fonts/Inter-Regular.ttf, assets/fonts/Inter-SemiBold.ttf) is licensed under the SIL Open Font License (assets/fonts/Inter-OFL.txt).  
 
 </details>
+
 Links
 Developer: Conefox Studio / Hikaru Rationatsu
 Privacy Policy: https://rationatsu.base44.app/CreTsu/PVPolicy
