@@ -54,7 +54,7 @@ CreTsu provides a lightweight drawing and animation workflow with custom shaders
 ├── project.godot
 ├── secrets.example.cfg
 └── splash.tscn
-
+````
 This structure is only visible from the source code folder and the files are uploaded by author but by Gemini analize and making structure like this because, the author Lazy making this description :< 💔
 
 </details>
