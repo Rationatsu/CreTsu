@@ -1,0 +1,13 @@
+.godot/
+/android/
+*.apk
+*.aab
+*.keystore
+*.jks
+*.key
+.export_credentials.cfg
+secrets.cfg
+*.tmp
+.DS_Store
+assets/bg_winter.jpg
+assets/bg_winter.jpg.import
