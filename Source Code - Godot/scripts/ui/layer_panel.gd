@@ -121,6 +121,9 @@ func setup(c: DrawCanvas) -> void:
 	_bg_check.toggled.connect(func(on: bool): canvas.set_bg_visible(on))
 	bh.add_child(_bg_check)
 	canvas.layers_changed.connect(refresh)
+	visibility_changed.connect(func():
+		if _stale and is_visible_in_tree():
+			refresh())
 	refresh()
 
 
@@ -140,7 +143,14 @@ func _sync_clip_btn() -> void:
 	_clip_btn.add_theme_color_override("icon_normal_color", Color.WHITE if on else CtTheme.TXT)
 
 
+var _stale := false
+
+
 func refresh() -> void:
+	if not is_visible_in_tree():
+		_stale = true
+		return
+	_stale = false
 	_sync_clip_btn()
 	for c in _list.get_children():
 		_list.remove_child(c)

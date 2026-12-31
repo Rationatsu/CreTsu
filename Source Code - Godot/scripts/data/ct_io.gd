@@ -5,11 +5,12 @@ const MIME := {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "p
 const IMPORT_FILTER := "*.png, *.jpg, *.jpeg, *.webp, *.psd, *.retsu, *.mp4, *.gif, *.mov, *.webm ; Gambar, PSD, .retsu, MP4 & GIF"
 
 
-static func doc_from_image(img: Image, layer_name := "Gambar") -> Dictionary:
+static func doc_from_image(img: Image, layer_name := "Gambar", cap := 0) -> Dictionary:
 	img.convert(Image.FORMAT_RGBA8)
 	var m := maxi(img.get_width(), img.get_height())
-	if m > CtPsd.MAX_SIDE:
-		var k := float(CtPsd.MAX_SIDE) / m
+	var lim := mini(CtPsd.MAX_SIDE, cap) if cap > 0 else CtPsd.MAX_SIDE
+	if m > lim:
+		var k := float(lim) / m
 		img.resize(maxi(1, int(img.get_width() * k)), maxi(1, int(img.get_height() * k)), Image.INTERPOLATE_LANCZOS)
 	var l := CtPsd._layer_dict(layer_name, false)
 	CtLayerPng.pack(img, l)
@@ -20,7 +21,7 @@ static func doc_from_image(img: Image, layer_name := "Gambar") -> Dictionary:
 		"cur": [0], "root": root}
 
 
-static func import_file(path: String) -> Dictionary:
+static func import_file(path: String, cap := 0) -> Dictionary:
 	var ext := path.get_extension().to_lower()
 	if ext == "retsu":
 		var f := FileAccess.open(path, FileAccess.READ)
@@ -39,7 +40,7 @@ static func import_file(path: String) -> Dictionary:
 	var img := load_image(path)
 	if img == null:
 		return {"error": "Gagal membuka gambar (format tidak dikenali atau file rusak)."}
-	return {"doc": doc_from_image(img, path.get_file().get_basename())}
+	return {"doc": doc_from_image(img, path.get_file().get_basename(), cap)}
 
 
 static func load_image(path: String) -> Image:
@@ -51,6 +52,8 @@ static func load_image(path: String) -> Image:
 			err = im.load_png_from_buffer(b)
 		elif b[0] == 0xFF and b[1] == 0xD8:
 			err = im.load_jpg_from_buffer(b)
+			if err == OK:
+				CtExif.apply(im, CtExif.parse(b.slice(0, 262144))["orient"])
 		elif b[0] == 0x52 and b[1] == 0x49:
 			err = im.load_webp_from_buffer(b)
 		elif b[0] == 0x42 and b[1] == 0x4D:
@@ -137,6 +140,7 @@ static func write_export(bytes: PackedByteArray, base: String, fmt: String, out_
 				if pp != "":
 					_scan(pp, MIME[fmt])
 					extra = "\nSalinan di Pictures/CreTsu"
+	CtStore.flush()
 	if proj_id != "" and FileAccess.file_exists(CtPaths.project_file(proj_id)):
 		var pb := FileAccess.get_file_as_bytes(CtPaths.project_file(proj_id))
 		if not pb.is_empty():
@@ -204,9 +208,27 @@ static func _scan(path: String, mime: String) -> void:
 static func export_flow(host: Node, img: Image, doc: Dictionary, base: String, fmt: String, done: Callable, proj_id := "") -> void:
 	if CtSettings.g("sig_enabled") and CtSignature.exists():
 		CtSignature.place(host, img, done, func(out: Image):
-			deliver(host, encode(fmt, doc, out), base, fmt, done, proj_id))
+			_encode_and_deliver(host, out, doc, base, fmt, done, proj_id))
 	else:
-		deliver(host, encode(fmt, doc, img), base, fmt, done, proj_id)
+		_encode_and_deliver(host, img, doc, base, fmt, done, proj_id)
+
+
+static func _encode_and_deliver(host: Node, img: Image, doc: Dictionary, base: String, fmt: String, done: Callable, proj_id: String) -> void:
+	var out := [PackedByteArray()]
+	if CtPerf.tier() > 0:
+		var card := CtBusy.open(host, CtI18n.t("Menyimpan project..."))
+		while CtStore.busy():
+			await host.get_tree().process_frame
+		CtStore.flush()
+		CtBusy.close(card)
+	await CtBusy.run(host, func():
+		if doc.has("root"):
+			CtStore.pack_doc(doc["root"])
+		out[0] = encode(fmt, doc, img), CtI18n.t("Mengekspor %s...") % fmt.to_upper())
+	while CtStore.busy():
+		await host.get_tree().process_frame
+	CtStore.flush()
+	deliver(host, out[0], base, fmt, done, proj_id)
 
 
 static func pick_file(host: Node, filters: PackedStringArray, cb: Callable) -> void:

@@ -24,9 +24,98 @@ func _max_undo() -> int:
 
 
 func _cap_steps(lim: int) -> int:
-	var per := maxf(1.0, float(doc_size.x) * float(doc_size.y) * 4.0 / 1048576.0)
-	var budget := UNDO_BUDGET_MB * (0.6 if OS.has_feature("mobile") else 1.0)
-	return mini(lim, maxi(int(budget / per), MAX_UNDO))
+	return lim
+
+
+func _history_budget() -> int:
+	var mb: int = [360 if OS.has_feature("mobile") else 600, 128, 40][CtPerf.tier()]
+	return mb * 1048576
+
+
+static func _entry_bytes(e: Dictionary) -> int:
+	if e.has("z"):
+		return (e["z"] as PackedByteArray).size()
+	if e.has("img"):
+		return (e["img"] as Image).get_width() * (e["img"] as Image).get_height() * 4
+	return 0
+
+
+func _trim_history(list: Array[Dictionary]) -> void:
+	var total := 0
+	for e in list:
+		total += _entry_bytes(e)
+	var budget := _history_budget()
+	while total > budget and list.size() > 3:
+		total -= _entry_bytes(list[0])
+		list.pop_front()
+
+
+func _entry_img(e: Dictionary) -> Image:
+	if not e.has("img"):
+		var m: Array = e["zm"]
+		var data: PackedByteArray = (e["z"] as PackedByteArray).decompress(m[4], FileAccess.COMPRESSION_FASTLZ)
+		e["img"] = Image.create_from_data(m[0], m[1], m[2], m[3], data)
+		e.erase("z")
+	return e["img"]
+
+
+var _zip_task := -1
+var _zip_e: Dictionary = {}
+var _zip_out: Array = []
+
+
+func _compress_history() -> void:
+	if _zip_task >= 0:
+		if not WorkerThreadPool.is_task_completed(_zip_task):
+			return
+		WorkerThreadPool.wait_for_task_completion(_zip_task)
+		_zip_task = -1
+		var top: bool = (not _undo.is_empty() and is_same(_undo.back(), _zip_e)) or (not _redo.is_empty() and is_same(_redo.back(), _zip_e))
+		if not top and _zip_e.has("img"):
+			_zip_e["z"] = _zip_out[0]
+			_zip_e.erase("img")
+		_zip_e = {}
+		_zip_out = []
+		return
+	if _drawing:
+		return
+	for list: Array[Dictionary] in [_undo, _redo]:
+		for i in range(list.size() - 2, -1, -1):
+			var e := list[i]
+			if e.has("img") and e["t"] == "px":
+				var im: Image = e["img"]
+				var data := im.get_data()
+				e["zm"] = [im.get_width(), im.get_height(), im.has_mipmaps(), im.get_format(), data.size()]
+				_zip_e = e
+				var out: Array = []
+				_zip_out = out
+				_zip_task = WorkerThreadPool.add_task(func(): out.append(data.compress(FileAccess.COMPRESSION_FASTLZ)))
+				return
+
+
+func trim_memory() -> void:
+	_redo.clear()
+	while _undo.size() > 5:
+		_undo.pop_front()
+	_gs_cache.clear()
+	history_changed.emit()
+
+
+func max_layers() -> int:
+	if CtPerf.tier() < 2:
+		return 100000
+	return clampi(int(160.0 * 1048576.0 / maxf(1.0, doc_size.x * doc_size.y * 8.0)), 4, 60)
+
+
+func layer_room(extra := 1) -> bool:
+	var n := 0
+	for l in flat_layers():
+		if not l.is_group:
+			n += 1
+	if n + extra <= max_layers():
+		return true
+	notice.emit("RAM kecil: batas layer untuk ukuran kanvas ini sudah penuh.")
+	return false
 
 
 enum Tool { BRUSH, ERASER, HAND, SELECT, TRANSFORM, BUCKET, SMUDGE, BLUR, GRADIENT, SHAPE, TEXT, LIQUIFY, PEN }
@@ -78,6 +167,8 @@ var _gdrag := -1
 var zoom := 0.5
 var offset := Vector2.ZERO
 var view_rot := 0.0
+var _g_dirty := false
+var _snap_tw: Tween
 var _g_ang := 0.0
 var edit_mask := false
 var bg_color := Color.WHITE
@@ -189,6 +280,11 @@ func _ready() -> void:
 
 
 func _process(_d: float) -> void:
+	_compress_history()
+	if CtPerf.tier() > 0:
+		_release_gpu_idle()
+	if _g_dirty:
+		_gesture_apply()
 	if _size_prev > 0.0:
 		_size_prev = maxf(0.0, _size_prev - _d)
 		queue_redraw()
@@ -224,7 +320,7 @@ func _process(_d: float) -> void:
 		_vk_wait = true
 	if _vk_wait:
 		var tn := Time.get_ticks_msec()
-		if tn - _vk_t >= 160 or (tn - _vk_upd >= 50 and _rg_exposed()):
+		if tn - _vk_t >= 160 or ((_gesture or tn - _vk_upd >= 50) and _rg_exposed()):
 			_vk_wait = false
 			_vk_upd = tn
 			_update_vk()
@@ -977,6 +1073,9 @@ func _pin_finish() -> void:
 
 func _on_touch(st: InputEventScreenTouch) -> void:
 	if st.pressed:
+		_kill_snap()
+		if _g_dirty:
+			_gesture_apply()
 		_touches[st.index] = st.position
 		if _touches.size() == 1:
 			_tap_t0 = Time.get_ticks_msec()
@@ -999,6 +1098,8 @@ func _on_touch(st: InputEventScreenTouch) -> void:
 			_g_dist = _touch_dist()
 			_g_ang = _touch_ang()
 	else:
+		if _g_dirty:
+			_gesture_apply()
 		_touches.erase(st.index)
 		if _touches.is_empty():
 			_request_render()
@@ -1008,9 +1109,11 @@ func _on_touch(st: InputEventScreenTouch) -> void:
 				elif _max_touches >= 3 and CtSettings.g("tap3_redo"):
 					redo()
 			_gesture = false
+			_vk_t = Time.get_ticks_msec()
+			_vk_wait = true
 			_max_touches = 0
 			if absf(view_rot) < deg_to_rad(4.0) and view_rot != 0.0:
-				reset_rotation()
+				_snap_rotation()
 		elif _touches.size() >= 2:
 			_g_center = _touch_center()
 			_g_dist = _touch_dist()
@@ -1019,6 +1122,13 @@ func _on_touch(st: InputEventScreenTouch) -> void:
 
 func _on_drag(sd: InputEventScreenDrag) -> void:
 	_touches[sd.index] = sd.position
+	if _touches.size() < 2 or not _gesture:
+		return
+	_g_dirty = true
+
+
+func _gesture_apply() -> void:
+	_g_dirty = false
 	if _touches.size() < 2 or not _gesture:
 		return
 	var c := _touch_center()
@@ -1032,7 +1142,7 @@ func _on_drag(sd: InputEventScreenDrag) -> void:
 		var a := _touch_ang()
 		var da := wrapf(a - _g_ang, -PI, PI)
 		if absf(da) > 0.0:
-			view_rot += da
+			view_rot = wrapf(view_rot + da, -PI, PI)
 			offset = c + (offset - c).rotated(da)
 			_tap_moved = _tap_moved or absf(da) > 0.05
 		_g_ang = a
@@ -1041,6 +1151,25 @@ func _on_drag(sd: InputEventScreenDrag) -> void:
 	_g_dist = d
 	view_changed.emit()
 	queue_redraw()
+
+
+func _snap_rotation() -> void:
+	var start := view_rot
+	var off := offset
+	var c := size * 0.5
+	_kill_snap()
+	_snap_tw = create_tween()
+	_snap_tw.tween_method(func(t: float):
+		var a := -start * t
+		view_rot = start + a
+		offset = c + (off - c).rotated(a)
+		view_changed.emit()
+		queue_redraw(), 0.0, 1.0, 0.14).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+
+func _kill_snap() -> void:
+	if _snap_tw != null and _snap_tw.is_valid():
+		_snap_tw.kill()
 
 
 func _touch_ang() -> float:
@@ -1140,7 +1269,7 @@ func _begin_stroke(p: Vector2) -> void:
 		if root == null or not _can_paint() or edit_mask:
 			return
 		_push(_make_px_entry(current, false, current.image))
-		_clip_src = _undo.back()["img"]
+		_clip_src = _entry_img(_undo.back())
 		sel.ensure_inv()
 		_drawing = true
 		_stroke_ms = Time.get_ticks_msec()
@@ -1157,7 +1286,7 @@ func _begin_stroke(p: Vector2) -> void:
 	var m := edit_mask and current.mask != null
 	var img := current.mask if m else current.image
 	_push(_make_px_entry(current, m, img))
-	_clip_src = _undo.back()["img"]
+	_clip_src = _entry_img(_undo.back())
 	sel.ensure_inv()
 	_drawing = true
 	_stroke_ms = Time.get_ticks_msec()
@@ -1221,7 +1350,7 @@ func _cancel_stroke_impl() -> void:
 	_drawing = false
 	var e: Dictionary = _undo.pop_back()
 	var l: CtLayer = e["layer"]
-	_px_target(e).copy_from(e["img"])
+	_px_target(e).copy_from(_entry_img(e))
 	if e["mask"]:
 		l.mask_texture.update(l.mask)
 	else:
@@ -2157,6 +2286,7 @@ func _push(e: Dictionary) -> void:
 	_undo.append(e)
 	while _undo.size() > _max_undo():
 		_undo.pop_front()
+	_trim_history(_undo)
 	_redo.clear()
 	history_changed.emit()
 
@@ -2217,7 +2347,7 @@ func _step(from: Array[Dictionary], to: Array[Dictionary]) -> void:
 	if e["t"] == "px":
 		var l: CtLayer = e["layer"]
 		to.append(_make_px_entry(l, e["mask"], _px_target(e)))
-		_px_target(e).copy_from(e["img"])
+		_px_target(e).copy_from(_entry_img(e))
 		if e["mask"]:
 			l.mask_texture.update(l.mask)
 		else:
@@ -2412,6 +2542,8 @@ func _all(g: CtLayer, out: Array[CtLayer]) -> void:
 
 
 func add_layer() -> void:
+	if not layer_room():
+		return
 	_begin_change()
 	var n := CtLayer.new("Lapisan %d" % (flat_layers().size() + 1), false, doc_size, Color(0, 0, 0, 0))
 	_insert_above(current, n)
@@ -2543,6 +2675,8 @@ func duplicate_layer(only: CtLayer = null) -> void:
 		ts.append(only)
 	else:
 		ts = targets()
+	if not layer_room(ts.size()):
+		return
 	_begin_change()
 	for l in ts:
 		var c := _clone(l)
@@ -2747,6 +2881,19 @@ func import_image(path: String) -> void:
 	n.image.blend_rect(img, Rect2i(Vector2i.ZERO, img.get_size()), (doc_size - img.get_size()) / 2)
 	n.texture.update(n.image)
 	_insert_above(current, n)
+	current = n
+	_after_struct()
+
+
+func add_image_layer(img: Image, pos: Vector2i, layer_name: String, opacity := 1.0, clipped := false) -> void:
+	stop_play()
+	_begin_change()
+	var n := CtLayer.new(layer_name, false, doc_size, Color(0, 0, 0, 0))
+	n.image.blit_rect(img, Rect2i(Vector2i.ZERO, img.get_size()), pos)
+	n.texture.update(n.image)
+	n.opacity = opacity
+	_insert_above(current, n)
+	n.clipped = clipped and can_clip(n)
 	current = n
 	_after_struct()
 
@@ -3050,7 +3197,7 @@ func export_frames(out_dir := "") -> String:
 		if OS.has_feature("web"):
 			JavaScriptBridge.download_buffer(img.save_png_to_buffer(), fname, "image/png")
 		else:
-			img.save_png(dir + "/" + fname)
+			await CtBusy.run(self, func(): img.save_png(dir + "/" + fname))
 	_force_full -= 1
 	_update_vk()
 	play_idx = -1
@@ -3060,22 +3207,34 @@ func export_frames(out_dir := "") -> String:
 	return "%d frame tersimpan: %s" % [seq.size(), dir]
 
 
-func _ser_layer(l: CtLayer) -> Dictionary:
+func _ser_layer(l: CtLayer, lazy := false) -> Dictionary:
 	var d := {"name": l.name, "group": l.is_group, "visible": l.visible, "opacity": l.opacity,
 		"blend": l.blend, "alpha_lock": l.alpha_lock, "locked": l.locked, "clipped": l.clipped,
 		"expanded": l.expanded, "is_reference": l.is_reference, "hold": l.hold, "children": []}
 	if l.is_vector:
 		d["vec"] = _strokes_to_data(l.strokes)
-	if not l.is_group:
-		CtLayerPng.pack(l.image, d)
-	if l.mask != null:
-		d["mask"] = l.mask.save_png_to_buffer()
+	if lazy:
+		if not l.is_group:
+			d["_img"] = snap_image(l.image)
+		if l.mask != null:
+			d["_mask"] = snap_image(l.mask)
+	else:
+		if not l.is_group:
+			CtLayerPng.pack(l.image, d)
+		if l.mask != null:
+			d["mask"] = l.mask.save_png_to_buffer()
 	for c in l.children:
-		d["children"].append(_ser_layer(c))
+		d["children"].append(_ser_layer(c, lazy))
 	return d
 
 
-func serialize() -> Dictionary:
+static func snap_image(img: Image) -> Image:
+	if img == null:
+		return null
+	return Image.create_from_data(img.get_width(), img.get_height(), img.has_mipmaps(), img.get_format(), img.get_data())
+
+
+func serialize(lazy := false) -> Dictionary:
 	var cur_path: Array = []
 	var p := current
 	while p != null and p != root:
@@ -3083,7 +3242,7 @@ func serialize() -> Dictionary:
 		p = p.parent
 	return {"v": 1, "size": [doc_size.x, doc_size.y], "bg": bg_color.to_html(true), "bgv": bg_visible,
 		"anim": anim, "fps": fps, "onion_n": onion_n, "onion_op": onion_op, "playback": playback,
-		"anim_bg": anim_bg, "anim_fg": anim_fg, "audio": _ser_audio(), "tracks": tracks.duplicate(true), "cur": cur_path, "root": _ser_layer(root)}
+		"anim_bg": anim_bg, "anim_fg": anim_fg, "audio": _ser_audio(), "tracks": tracks.duplicate(true), "cur": cur_path, "root": _ser_layer(root, lazy)}
 
 
 func _de_layer(d: Dictionary, parent: CtLayer) -> CtLayer:
@@ -3219,23 +3378,38 @@ func cover_image(width := 360) -> Image:
 
 
 func _flat_thumb(width: int) -> Image:
-	var h := maxi(1, int(round(float(width) * doc_size.y / doc_size.x)))
-	var out := Image.create(width, h, false, Image.FORMAT_RGBA8)
-	out.fill(bg_color if bg_visible else Color(0.9, 0.9, 0.9))
+	return compose_thumb(thumb_job(width))
+
+
+func thumb_job(width := 360) -> Dictionary:
+	var items: Array = []
 	for l in flat_layers():
-		if not eff_visible(l) or l.is_reference:
-			continue
-		var op := eff_opacity(l)
-		var src := l.image
+		if eff_visible(l) and not l.is_reference:
+			items.append([snap_image(l.image), eff_opacity(l)])
+	return {"w": width, "h": maxi(1, int(round(float(width) * doc_size.y / doc_size.x))),
+		"bg": bg_color if bg_visible else Color(0.9, 0.9, 0.9), "items": items}
+
+
+static func compose_thumb(job: Dictionary) -> Image:
+	var width: int = job["w"]
+	var h: int = job["h"]
+	var out := Image.create(width, h, false, Image.FORMAT_RGBA8)
+	out.fill(job["bg"])
+	for item: Array in job["items"]:
+		var op: float = item[1]
+		var src: Image = item[0]
 		for y in range(0, h, 64):
 			var bh := mini(64, h - y)
 			var sy := y * src.get_height() / h
 			var sh := maxi(1, (y + bh) * src.get_height() / h - sy)
 			var im := src.get_region(Rect2i(0, sy, src.get_width(), sh))
 			im.resize(width, bh, Image.INTERPOLATE_BILINEAR)
-			var m := Image.create(width, bh, false, Image.FORMAT_RGBA8)
-			m.fill(Color(1, 1, 1, op))
-			out.blend_rect_mask(im, m, Rect2i(0, 0, width, bh), Vector2i(0, y))
+			if op < 0.999:
+				var px := im.get_data()
+				for i in range(3, px.size(), 4):
+					px[i] = int(px[i] * op)
+				im = Image.create_from_data(width, bh, false, Image.FORMAT_RGBA8, px)
+			out.blend_rect(im, Rect2i(0, 0, width, bh), Vector2i(0, y))
 	return out
 
 
@@ -3299,6 +3473,10 @@ func _vp_image() -> Image:
 
 
 func _vis_doc_rect() -> Rect2:
+	if _gesture or view_rot != 0.0:
+		var mid := to_doc(size * 0.5)
+		var rad := size.length() * 0.5 / zoom
+		return Rect2(mid - Vector2(rad, rad), Vector2(rad, rad) * 2.0)
 	var p0 := to_doc(Vector2.ZERO)
 	var r := Rect2(p0, Vector2.ZERO)
 	for c in [Vector2(size.x, 0), size, Vector2(0, size.y)]:
@@ -3312,15 +3490,20 @@ func _lod_k() -> float:
 	var pz := zoom * CtSettings.ui_factor()
 	if _has_vec:
 		var k := 1.0 if pz <= 1.0 else (2.0 if pz <= 2.0 else 4.0)
-		if CtPerf.level() == 0:
+		if CtPerf.level() == 0 or CtPerf.tier() == 1:
 			k = minf(k, 2.0)
+		if CtPerf.tier() == 2:
+			k = 1.0
 		return k
-	if doc_size.x * doc_size.y < 1500000:
+	var low := CtPerf.tier() > 0
+	if not low and doc_size.x * doc_size.y < 1500000:
 		return 1.0
 	if pz <= 0.25:
 		return 0.25
 	if pz <= 0.5:
 		return 0.5
+	if low and pz <= 0.75:
+		return 0.75
 	return 1.0
 
 
@@ -3334,6 +3517,8 @@ func _rg_exposed() -> bool:
 func _update_vk() -> void:
 	var full := Rect2i(Vector2i.ZERO, doc_size)
 	var want := _lod_k()
+	if _gesture:
+		want = minf(want, _vk)
 	var rg := full
 	if _force_full == 0 and size.x > 1.0 and size.y > 1.0:
 		var vis := _vis_doc_rect().intersection(Rect2(full))
@@ -3348,6 +3533,8 @@ func _update_vk() -> void:
 		var y1 := mini(doc_size.y, int(ceil(g.end.y / t)) * t)
 		var cand := Rect2i(x0, y0, maxi(1, x1 - x0), maxi(1, y1 - y0))
 		var cand_ok := cand.get_area() < int(full.get_area() * 0.7)
+		if _gesture and Rect2(_rg).encloses(vis) and want == _vk:
+			return
 		if Rect2(_rg).encloses(vis) and want == _vk:
 			if _rg == full and not cand_ok:
 				return
@@ -3751,6 +3938,22 @@ func _ov_eligible() -> bool:
 		if x.sprite != null and x.sprite.visible:
 			return false
 	return true
+
+
+var _gpu_idle_since := 0
+
+
+func _release_gpu_idle() -> void:
+	if _gpu_vp == null or _gpu or _gpu_busy or _drawing or _gpu_vp.size.x <= 16:
+		_gpu_idle_since = 0
+		return
+	var now := Time.get_ticks_msec()
+	if _gpu_idle_since == 0:
+		_gpu_idle_since = now
+	elif now - _gpu_idle_since > (2500 if CtPerf.tier() == 2 else 12000):
+		_gpu_vp.size = Vector2i(2, 2)
+		_gpu_out.size = Vector2i(2, 2)
+		_gpu_tex.clear()
 
 
 func _gpu_texture(img: Image) -> Texture2D:

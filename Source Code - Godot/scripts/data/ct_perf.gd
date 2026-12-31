@@ -7,6 +7,19 @@ const LOW_BATT := 20
 static var batt_pct := 100
 static var charging := true
 static var _applied := -1
+static var _tier := -1
+
+
+static func tier() -> int:
+	if _tier < 0:
+		var mb := int(OS.get_memory_info().get("physical", 0)) / 1048576
+		if mb > 0 and mb <= 2200:
+			_tier = 2
+		elif CtRenderer.is_low_end():
+			_tier = 1
+		else:
+			_tier = 0
+	return _tier
 
 
 static func chosen() -> int:

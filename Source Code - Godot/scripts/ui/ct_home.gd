@@ -154,7 +154,7 @@ static func card(g: Gallery, m: Dictionary, num: int, list: bool, cp: bool) -> C
 	th.custom_minimum_size = Vector2(72, 72) if list else Vector2(124 if cp else 164, 124 if cp else 180)
 	th.mouse_filter = Control.MOUSE_FILTER_STOP
 	var tr := TextureRect.new()
-	tr.texture = CtStore.thumb(id)
+	g.lazy_thumb(tr, id)
 	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE

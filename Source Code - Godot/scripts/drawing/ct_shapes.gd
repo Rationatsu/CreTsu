@@ -176,7 +176,7 @@ static func apply_image(cv, img: Image) -> void:
 	if l == null or l.is_group or l.locked:
 		return
 	cv._push(cv._make_px_entry(l, false, l.image))
-	var snap: Image = cv._undo.back()["img"]
+	var snap: Image = cv._entry_img(cv._undo.back())
 	cv.sel.ensure_inv()
 	l.image.blend_rect(img, Rect2i(Vector2i.ZERO, img.get_size()), Vector2i.ZERO)
 	if cv.sel.active:

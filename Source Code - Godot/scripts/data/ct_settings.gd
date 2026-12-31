@@ -2,7 +2,7 @@ class_name CtSettings
 extends RefCounted
 
 const LEGACY := "user://settings.cfg"
-const VERSION := "V 1.7.567 Release"
+const VERSION := "V 1.8.140 Release"
 const VERSION_FILE := "res://Version/Thxg/file.txt"
 const LICENSE_FILE := "res://LICENSES/ProCraft-MIT.txt"
 
@@ -166,7 +166,9 @@ static func auto_scale() -> float:
 	if OS.has_feature("mobile"):
 		var dpi := DisplayServer.screen_get_dpi()
 		var f := clampf(float(dpi) / 280.0, 0.8, 2.2) if dpi > 0 else short_px / 540.0
-		return maxf(0.5, minf(f, short_px / 400.0))
+		var scr := DisplayServer.screen_get_size()
+		var split := win.x < scr.x * 0.95 or win.y < scr.y * 0.85
+		return maxf(0.75 if split else 0.5, minf(f, short_px / 400.0))
 	return clampf(minf(win.x / 1280.0, win.y / 720.0), 0.75, 2.0)
 
 

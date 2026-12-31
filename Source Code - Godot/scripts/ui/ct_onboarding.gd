@@ -24,7 +24,7 @@ func _ready() -> void:
 	bg.color = Color.WHITE
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(bg)
-	if ResourceLoader.exists(VIDEO):
+	if ResourceLoader.exists(VIDEO) and CtPerf.tier() < 2:
 		var vp := VideoStreamPlayer.new()
 		vp.stream = load(VIDEO)
 		vp.expand = true

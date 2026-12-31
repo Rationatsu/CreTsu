@@ -15,7 +15,36 @@ static func new_id(doc_name := "Karya") -> String:
 	return id
 
 
+static var _task := -1
+static var _task_id := ""
+
+
+static func busy() -> bool:
+	return _task >= 0 and not WorkerThreadPool.is_task_completed(_task)
+
+
+static func flush() -> void:
+	if _task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
+		_task_id = ""
+
+
+static func pack_doc(l: Dictionary) -> void:
+	if l.has("_img"):
+		var im: Image = l["_img"]
+		l.erase("_img")
+		CtLayerPng.pack(im, l)
+	if l.has("_mask"):
+		l["mask"] = (l["_mask"] as Image).save_png_to_buffer()
+		l.erase("_mask")
+	for c in l.get("children", []):
+		pack_doc(c)
+
+
 static func _readable(id: String) -> String:
+	if id == _task_id:
+		flush()
 	var p := CtPaths.project_file(id)
 	if FileAccess.file_exists(p):
 		return p
@@ -33,11 +62,16 @@ static func _read_header(id: String) -> Dictionary:
 
 
 static func _write(id: String, header: Dictionary, doc: Dictionary) -> void:
-	var path := CtPaths.project_file(id)
+	flush()
+	_meta_cache.erase(id)
+	_write_file(CtPaths.project_file(id), header, doc)
+
+
+static func _write_file(path: String, header: Dictionary, doc: Dictionary) -> void:
 	var tmp := path + ".tmp"
 	var f := FileAccess.open(tmp, FileAccess.WRITE)
 	if f == null:
-		CtBattery.alert("Gagal menyimpan", "Tidak bisa menulis file (kode %d). Periksa izin atau ruang penyimpanan." % FileAccess.get_open_error(), "error")
+		CtBattery.alert.call_deferred("Gagal menyimpan", "Tidak bisa menulis file (kode %d). Periksa izin atau ruang penyimpanan." % FileAccess.get_open_error(), "error")
 		return
 	f.store_var(header)
 	f.store_var(doc)
@@ -45,7 +79,7 @@ static func _write(id: String, header: Dictionary, doc: Dictionary) -> void:
 	f.close()
 	if werr != OK:
 		DirAccess.remove_absolute(tmp)
-		CtBattery.alert("Gagal menyimpan", "Penulisan terhenti (kode %d). Ruang penyimpanan mungkin penuh." % werr, "error")
+		CtBattery.alert.call_deferred("Gagal menyimpan", "Penulisan terhenti (kode %d). Ruang penyimpanan mungkin penuh." % werr, "error")
 		return
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(path)
@@ -55,6 +89,7 @@ static func _write(id: String, header: Dictionary, doc: Dictionary) -> void:
 
 
 static func list() -> Array:
+	flush()
 	_migrate_legacy()
 	var out: Array = []
 	var d := DirAccess.open(CtPaths.root())
@@ -70,7 +105,28 @@ static func list() -> Array:
 	return out
 
 
+static var _meta_cache := {}
+
+
 static func read_meta(id: String) -> Dictionary:
+	var mt := FileAccess.get_modified_time(_readable(id))
+	var hit = _meta_cache.get(id)
+	if hit != null and hit[0] == mt:
+		return (hit[1] as Dictionary).duplicate(true)
+	var m := _read_meta_raw(id)
+	if mt > 0 and not m.is_empty():
+		_meta_cache[id] = [mt, m.duplicate(true)]
+	return m
+
+
+static func cached_thumb(id: String) -> Texture2D:
+	if not _thumb_cache.has(id):
+		return null
+	var key := "%s:%d" % [id, FileAccess.get_modified_time(_readable(id))]
+	return _thumb_cache[id][1] if _thumb_cache[id][0] == key else null
+
+
+static func _read_meta_raw(id: String) -> Dictionary:
 	var h := _read_header(id)
 	var m = h.get("meta", {})
 	if m is Dictionary and not (m as Dictionary).is_empty():
@@ -80,7 +136,8 @@ static func read_meta(id: String) -> Dictionary:
 	return {}
 
 
-static func save(id: String, doc_name: String, canvas: DrawCanvas) -> void:
+static func save(id: String, doc_name: String, canvas: DrawCanvas, background := false) -> void:
+	flush()
 	var old := read_meta(id)
 	var meta := {"id": id, "name": doc_name, "modified": int(Time.get_unix_time_from_system()),
 		"w": canvas.doc_size.x, "h": canvas.doc_size.y, "anim": canvas.anim,
@@ -91,7 +148,7 @@ static func save(id: String, doc_name: String, canvas: DrawCanvas) -> void:
 		meta["fav"] = old["fav"]
 	if old.has("order"):
 		meta["order"] = old["order"]
-	var cover := canvas.cover_image()
+	var cover: Image = null
 	if old.get("video", false):
 		meta["video"] = true
 		for tr: Dictionary in canvas.tracks:
@@ -102,7 +159,24 @@ static func save(id: String, doc_name: String, canvas: DrawCanvas) -> void:
 					im.resize(360, maxi(1, 360 * im.get_height() / im.get_width()))
 					cover = im
 					break
-	_write(id, {"meta": meta, "thumb": cover.save_png_to_buffer()}, canvas.serialize())
+	var job := {}
+	if cover == null:
+		if canvas.anim:
+			cover = canvas.cover_image()
+		else:
+			job = canvas.thumb_job()
+	var doc := canvas.serialize(true)
+	var path := CtPaths.project_file(id)
+	_meta_cache.erase(id)
+	var work := func():
+		pack_doc(doc["root"])
+		var th: Image = cover if cover != null else DrawCanvas.compose_thumb(job)
+		_write_file(path, {"meta": meta, "thumb": th.save_png_to_buffer()}, doc)
+	if background and not OS.has_feature("web"):
+		_task_id = id
+		_task = WorkerThreadPool.add_task(work)
+	else:
+		work.call()
 
 
 static func load_doc(id: String) -> Dictionary:
@@ -125,6 +199,9 @@ static func thumb(id: String) -> Texture2D:
 	if b is PackedByteArray and not (b as PackedByteArray).is_empty():
 		var img := Image.new()
 		if img.load_png_from_buffer(b) == OK and not img.is_empty():
+			var lim: int = [360, 260, 180][CtPerf.tier()]
+			if img.get_width() > lim:
+				img.resize(lim, maxi(1, img.get_height() * lim / img.get_width()), Image.INTERPOLATE_BILINEAR)
 			var tex := ImageTexture.create_from_image(img)
 			_thumb_cache[id] = [key, tex]
 			return tex
@@ -142,6 +219,7 @@ static func _rewrite_meta(id: String, mod: Callable) -> void:
 
 
 static func set_fav(id: String, on: bool) -> void:
+	flush()
 	var f := FileAccess.open(_readable(id), FileAccess.READ)
 	if f == null:
 		return
@@ -164,6 +242,7 @@ static func set_fav(id: String, on: bool) -> void:
 
 
 static func rename(id: String, new_name: String) -> void:
+	flush()
 	var nid := id
 	if CtPaths.safe(new_name) != id:
 		nid = new_id(new_name)
@@ -176,11 +255,14 @@ static func rename(id: String, new_name: String) -> void:
 
 
 static func delete(id: String) -> void:
+	flush()
+	_meta_cache.erase(id)
 	DirAccess.remove_absolute(CtPaths.project_file(id))
 	CtCache.clear(id)
 
 
 static func duplicate(id: String) -> void:
+	flush()
 	var m := read_meta(id)
 	if m.is_empty():
 		return
@@ -193,6 +275,7 @@ static func duplicate(id: String) -> void:
 
 
 static func set_stack(id: String, stack: String, order := -1) -> void:
+	flush()
 	var src := _readable(id)
 	var f := FileAccess.open(src, FileAccess.READ)
 	if f == null:

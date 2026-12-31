@@ -24,6 +24,8 @@ static var _rev: Shader
 class Flood extends RefCounted:
 	const CH := 128
 	var d: PackedByteArray
+	var dd: PackedByteArray
+	var multi := false
 	var w := 0
 	var h := 0
 	var tol := 0
@@ -52,6 +54,8 @@ class Flood extends RefCounted:
 
 	func setup(job: Dictionary) -> void:
 		d = job["d"]
+		dd = job["dst"]
+		multi = job["multi"]
 		w = job["w"]
 		h = job["h"]
 		tol = job["tol"]
@@ -175,7 +179,7 @@ class Flood extends RefCounted:
 				inrun = true
 			else:
 				inrun = false
-				if d[o + 3] < 255:
+				if multi or d[o + 3] < 255:
 					fringe.append(row + x)
 			x += 1
 
@@ -198,9 +202,9 @@ class Flood extends RefCounted:
 			bx1 = maxi(bx1, xr)
 			by0 = mini(by0, y)
 			by1 = maxi(by1, y)
-			if xl > 0 and d[(y * w + xl - 1) * 4 + 3] < 255:
+			if xl > 0 and (multi or d[(y * w + xl - 1) * 4 + 3] < 255):
 				fringe.append(y * w + xl - 1)
-			if xr < w - 1 and d[(y * w + xr + 1) * 4 + 3] < 255:
+			if xr < w - 1 and (multi or d[(y * w + xr + 1) * 4 + 3] < 255):
 				fringe.append(y * w + xr + 1)
 			if y > 0:
 				scan_neighbor(y - 1, xl, xr)
@@ -211,11 +215,11 @@ class Flood extends RefCounted:
 				continue
 			seen[i] = 2
 			var q := i * 4
-			var a := d[q + 3]
+			var a := dd[q + 3]
 			if a >= 255:
 				continue
 			var af := a / 255.0
-			work.set_pixel(i % w, i / w, Color8(int(d[q] * af + cr * (1.0 - af) + 0.5), int(d[q + 1] * af + cg * (1.0 - af) + 0.5), int(d[q + 2] * af + cb * (1.0 - af) + 0.5), 255))
+			work.set_pixel(i % w, i / w, Color8(int(dd[q] * af + cr * (1.0 - af) + 0.5), int(dd[q + 1] * af + cg * (1.0 - af) + 0.5), int(dd[q + 2] * af + cb * (1.0 - af) + 0.5), 255))
 
 
 static func fill_at(cv, p: Vector2i) -> void:
@@ -227,21 +231,43 @@ static func fill_at(cv, p: Vector2i) -> void:
 		return
 	var l: CtLayer = cv.current
 	var src: Image = l.image
-	var d := src.get_data()
+	var dst := src.get_data()
+	var sample := _sample(cv, l)
+	var multi := sample != null
+	var d := sample.get_data() if multi else dst
 	var col: Color = cv.color
 	var cr := int(col.r * 255.0 + 0.5)
 	var cg := int(col.g * 255.0 + 0.5)
 	var cb := int(col.b * 255.0 + 0.5)
 	var so := (p.y * w + p.x) * 4
-	if d[so] == cr and d[so + 1] == cg and d[so + 2] == cb and d[so + 3] == 255:
+	if dst[so] == cr and dst[so + 1] == cg and dst[so + 2] == cb and dst[so + 3] == 255:
 		return
 	cv._push(cv._make_px_entry(l, false, src))
 	var job := {
-		"d": d, "src": src, "w": w, "h": h, "p": p, "cr": cr, "cg": cg, "cb": cb,
+		"d": d, "dst": dst, "multi": multi, "src": src, "w": w, "h": h, "p": p, "cr": cr, "cg": cg, "cb": cb,
 		"tol": int(float(CtSettings.g("bucket_tol")) * 255.0),
 	}
 	var tid := WorkerThreadPool.add_task(CtBucket.compute.bind(job), false, "bucket")
 	cv._bucket_jobs.append({"tid": tid, "job": job, "img": src})
+
+
+static func _sample(cv, cur: CtLayer) -> Image:
+	var list: Array = []
+	var others := false
+	for l in cv.flat_layers():
+		if l != cur:
+			if l.is_group or l.image == null or l.is_reference or not cv.eff_visible(l) or cv.eff_opacity(l) < 0.05:
+				continue
+			if cv.anim and cv._frame_of(l) != cv._frame_of(cur):
+				continue
+			others = true
+		list.append(l)
+	if not others:
+		return null
+	var out := Image.create(cv.doc_size.x, cv.doc_size.y, false, Image.FORMAT_RGBA8)
+	for l in list:
+		out.blend_rect(l.image, Rect2i(Vector2i.ZERO, cv.doc_size), Vector2i.ZERO)
+	return out
 
 
 static func compute(job: Dictionary) -> void:
@@ -252,6 +278,7 @@ static func compute(job: Dictionary) -> void:
 	job["runs"] = f.runs
 	job["bbox"] = f.bbox()
 	job["d"] = PackedByteArray()
+	job["dst"] = PackedByteArray()
 
 
 static func _apply(cv, e: Dictionary) -> void:
@@ -261,7 +288,7 @@ static func _apply(cv, e: Dictionary) -> void:
 		src.copy_from(job["work"])
 		job.erase("work")
 	if cv.sel.active and not cv._undo.is_empty():
-		cv.sel.clip(src, cv._undo.back()["img"], Rect2i(0, 0, job["w"], job["h"]))
+		cv.sel.clip(src, cv._entry_img(cv._undo.back()), Rect2i(0, 0, job["w"], job["h"]))
 	cv._flush()
 	if cv._flush_pending:
 		cv._do_flush()

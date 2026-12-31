@@ -289,9 +289,55 @@ func say(t: String) -> void:
 	_toast.visible = false
 
 
+var _todo: Array = []
+var _thumbs: Array = []
+var _built := 0
+var _view_key := ""
+var _settle := 0
+
+
+func _page_size() -> int:
+	return [48, 30, 18][CtPerf.tier()]
+
+
+func _build_more(n: int) -> void:
+	while n > 0 and not _todo.is_empty():
+		_grid.add_child((_todo.pop_front() as Callable).call())
+		_built += 1
+		n -= 1
+	_settle = 2
+
+
+func lazy_thumb(tr: TextureRect, id: String) -> void:
+	var tex := CtStore.cached_thumb(id)
+	if tex != null:
+		tr.texture = tex
+	else:
+		_thumbs.append([tr, id])
+
+
+func _process(_d: float) -> void:
+	if not is_visible_in_tree():
+		return
+	if _settle > 0:
+		_settle -= 1
+	elif not _todo.is_empty():
+		var bar := _scroll.get_v_scroll_bar()
+		if bar.max_value - bar.page - bar.value < 500.0:
+			_build_more(_page_size() / 2)
+	var t0 := Time.get_ticks_usec()
+	while not _thumbs.is_empty() and Time.get_ticks_usec() - t0 < 6000:
+		var e: Array = _thumbs.pop_front()
+		if is_instance_valid(e[0]):
+			(e[0] as TextureRect).texture = CtStore.thumb(e[1])
+
+
 func refresh() -> void:
 	for c in _grid.get_children():
+		_grid.remove_child(c)
 		c.queue_free()
+	_todo.clear()
+	_thumbs.clear()
 	_was_compact = _compact()
 	_relayout()
 	var items := CtStore.list().filter(func(m): return not m.get("video", false))
@@ -328,11 +374,16 @@ func refresh() -> void:
 	_empty.visible = items.is_empty()
 	for st in stacks:
 		(stacks[st] as Array).sort_custom(_by_order)
-		_grid.add_child(_stack_card(st, stacks[st]))
+		_todo.append(_stack_card.bind(st, stacks[st]))
 	if _stack != "":
 		singles.sort_custom(_by_order)
 	for i in singles.size():
-		_grid.add_child(_card(singles[i], i + 1 if _stack != "" else 0))
+		_todo.append(_card.bind(singles[i], i + 1 if _stack != "" else 0))
+	var key := "%s|%s|%s" % [_stack, CtSettings.g("home_sort"), _list_view()]
+	var want := maxi(_page_size(), _built) if key == _view_key else _page_size()
+	_view_key = key
+	_built = 0
+	_build_more(want)
 
 
 static func _by_order(a: Dictionary, b: Dictionary) -> bool:
@@ -381,12 +432,15 @@ func _stack_card(st: String, members: Array) -> Control:
 	var v := VBoxContainer.new()
 	v.custom_minimum_size = Vector2(170, 0)
 	v.add_theme_constant_override("separation", 4)
-	var tb := _thumb_box(CtStore.thumb(ids[0]), all_sel)
+	var tb := _thumb_box(null, all_sel)
+	lazy_thumb(tb.get_child(0), ids[0])
 	var wrap := Control.new()
 	wrap.custom_minimum_size = Vector2(0, 216)
 	wrap.mouse_filter = Control.MOUSE_FILTER_PASS
 	for k in [2, 1]:
-		var back: Control = _thumb_box(CtStore.thumb(ids[k]) if ids.size() > k else null, false)
+		var back: Control = _thumb_box(null, false)
+		if ids.size() > k:
+			lazy_thumb(back.get_child(0), ids[k])
 		back.modulate = Color(1, 1, 1, 0.75)
 		back.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		back.set_anchors_preset(Control.PRESET_FULL_RECT)

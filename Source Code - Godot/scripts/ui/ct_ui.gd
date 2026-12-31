@@ -8,20 +8,30 @@ static var DIM := Color(1, 1, 1, 0.5)
 
 static func tap(c: Control, cb: Callable, thresh := 10.0) -> void:
 	c.mouse_filter = Control.MOUSE_FILTER_PASS
-	var st := {"p": Vector2.ZERO, "d": false}
+	var st := {"p": Vector2.ZERO, "d": false, "s": Vector2i.ZERO}
 	var on_input := func(e: InputEvent):
-		var mp := c.get_viewport().get_mouse_position()
 		if e is InputEventMouseButton and (e as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
-			if (e as InputEventMouseButton).pressed:
-				st["p"] = mp
+			var mb := e as InputEventMouseButton
+			if mb.pressed:
+				st["p"] = mb.global_position
+				st["s"] = _scroll_of(c)
 				st["d"] = true
 			elif st["d"]:
 				st["d"] = false
-				if mp.distance_to(st["p"]) < thresh:
+				if mb.global_position.distance_to(st["p"]) < thresh and _scroll_of(c) == st["s"]:
 					cb.call()
-		elif e is InputEventMouseMotion and st["d"] and mp.distance_to(st["p"]) >= thresh:
+		elif e is InputEventMouseMotion and st["d"] and (e as InputEventMouseMotion).global_position.distance_to(st["p"]) >= thresh:
 			st["d"] = false
 	c.gui_input.connect(on_input)
+
+
+static func _scroll_of(n: Node) -> Vector2i:
+	var p := n.get_parent()
+	while p != null:
+		if p is ScrollContainer:
+			return Vector2i((p as ScrollContainer).scroll_horizontal, (p as ScrollContainer).scroll_vertical)
+		p = p.get_parent()
+	return Vector2i.ZERO
 
 
 static func scroller(sc: ScrollContainer) -> void:
@@ -40,7 +50,7 @@ static func install_scroll_patch(tree: SceneTree) -> void:
 				sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 			if sc.vertical_scroll_mode == ScrollContainer.SCROLL_MODE_DISABLED and not sc.has_meta("v_off"):
 				sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-		elif n is Panel or n is PanelContainer or n is TextureRect or n is ColorRect:
+		elif n is Panel or n is PanelContainer or n is TextureRect or n is ColorRect or n is Button:
 			if (n as Control).mouse_filter == Control.MOUSE_FILTER_STOP and _in_scroll(n):
 				(n as Control).mouse_filter = Control.MOUSE_FILTER_PASS)
 

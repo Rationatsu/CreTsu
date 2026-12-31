@@ -3,7 +3,7 @@ extends RefCounted
 
 const RAM_MAX := 500
 const DISK_MAX := 6000
-const MAX_FRAME := 51200
+const MAX_FRAME := 409600
 const MAGIC := "HEXDT1"
 const PREFIX := "frame-"
 static var _ram := {}
@@ -11,7 +11,7 @@ static var _idx := {}
 
 
 static func use_disk() -> bool:
-	return int(CtSettings.g("cache_mode")) == 0
+	return int(CtSettings.g("cache_mode")) == 0 or CtPerf.tier() >= 2
 
 
 static func _ensure_dir() -> void:

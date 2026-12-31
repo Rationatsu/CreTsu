@@ -83,7 +83,7 @@ func _ready() -> void:
 	_ny = _is_new_year() and ResourceLoader.exists(VIDEO_NY)
 	_vpath = VIDEO_NY if _ny else VIDEO
 	var vs: VideoStream = null
-	if ResourceLoader.exists(_vpath):
+	if ResourceLoader.exists(_vpath) and CtPerf.tier() < 2:
 		vs = load(_vpath) as VideoStream
 	if vs == null:
 		push_warning("[Splash] video tidak bisa dimuat: " + _vpath)

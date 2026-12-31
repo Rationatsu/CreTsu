@@ -95,8 +95,11 @@ const S_DIM := Color("#8b98a3")
 const S_ACC := Color("#2fc4d6")
 
 
+const UI := 1.35
+
+
 static func _lbl(t: String, size: int, color: Color, bold := false) -> Label:
-	var l := CtDialog.label(t, size, color, bold, false)
+	var l := CtDialog.label(t, roundi(size * UI), color, bold, false)
 	l.autowrap_mode = TextServer.AUTOWRAP_OFF
 	return l
 
@@ -105,7 +108,8 @@ static func _flat(t: String, size: int, color: Color, bg := Color.TRANSPARENT, b
 	var b := Button.new()
 	b.text = t
 	b.focus_mode = Control.FOCUS_NONE
-	b.add_theme_font_size_override("font_size", size)
+	b.add_theme_font_size_override("font_size", roundi(size * UI))
+	b.custom_minimum_size.y = 40
 	for c in ["font_color", "font_hover_color", "font_pressed_color", "font_disabled_color"]:
 		b.add_theme_color_override(c, color)
 	var sb := CtTheme.box(bg, 6, border, 1 if border.a > 0.0 else 0)
@@ -168,7 +172,7 @@ static func open(main: Node) -> void:
 	logo.texture = load("res://assets/logo_wide.png") as Texture2D
 	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	logo.custom_minimum_size = Vector2(90, 30)
+	logo.custom_minimum_size = Vector2(120, 40)
 	top.add_child(logo)
 	var th := HFlowContainer.new()
 	th.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -178,8 +182,8 @@ static func open(main: Node) -> void:
 	var search := LineEdit.new()
 	search.placeholder_text = "Cari kuas, font, template..."
 	search.clear_button_enabled = true
-	search.custom_minimum_size = Vector2(minf(190.0, width * 0.25), 30)
-	search.add_theme_font_size_override("font_size", 13)
+	search.custom_minimum_size = Vector2(minf(260.0, width * 0.3), 42)
+	search.add_theme_font_size_override("font_size", 17)
 	search.add_theme_color_override("font_color", S_TXT)
 	search.add_theme_color_override("font_placeholder_color", S_DIM)
 	search.add_theme_stylebox_override("normal", CtTheme.box(S_CARD, 6, S_LINE, 1))
@@ -227,7 +231,7 @@ static func open(main: Node) -> void:
 		var arr: Array = (st["arr"] as Array).duplicate()
 		if st["az"]:
 			arr.sort_custom(func(p, q): return String(p.get("title", "")).naturalnocasecmp_to(String(q.get("title", ""))) < 0)
-		var cols := clampi(int((width - gutter * 2) / 175.0), 2, 4)
+		var cols := clampi(int((width - gutter * 2) / 230.0), 1, 4)
 		for group in [["brush_pack", "Koleksi Kuas"], ["font", "Font"], ["art_template", "Template"], ["", "Lainnya"]]:
 			var part := arr.filter(func(a):
 				var c := String(a.get("category", ""))
@@ -297,10 +301,10 @@ static func _item(main: Node, a: Dictionary, status: Label) -> Control:
 	frame.clip_contents = true
 	var is_font := String(a.get("category", "")) == "font"
 	frame.add_theme_stylebox_override("panel", CtTheme.box(Color("#f4f4f2"), 6))
-	frame.custom_minimum_size.y = 76
+	frame.custom_minimum_size.y = 108
 	col.add_child(frame)
 	var th := TextureRect.new()
-	th.custom_minimum_size = Vector2(0, 76)
+	th.custom_minimum_size = Vector2(0, 108)
 	th.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	th.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	frame.add_child(th)
@@ -531,8 +535,7 @@ static func _file_row(main: Node, f: String, layer: Node) -> Control:
 			CtSettings.set_v("txt_font", f)
 			main._toast("Font dipakai di tool Teks.")
 		elif is_img and main.canvas.root != null and main.editor.visible:
-			main.canvas.import_image(f)
-			main._toast("Diimpor sebagai layer.")
+			CtImportLayer.open(main, f)
 			layer.queue_free()
 		else:
 			main._import_doc(f)

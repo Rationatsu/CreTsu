@@ -2,6 +2,7 @@ class_name CtTimelapse
 extends Node
 
 const FPS := 30
+const HOLD_SEC := 3
 const RES_W := [1280, 1920, 2560]
 const RES_NAMES := ["720p", "1080p", "2K"]
 const QUALITY_NAMES := ["Low", "Good", "Studio", "Lossless"]
@@ -22,7 +23,7 @@ func setup(canvas: DrawCanvas) -> void:
 	cv = canvas
 	_t = Timer.new()
 	_t.one_shot = true
-	_t.wait_time = 0.35
+	_t.wait_time = 0.2
 	_t.timeout.connect(capture)
 	add_child(_t)
 	cv.painted.connect(_poke)
@@ -59,7 +60,7 @@ func _poke() -> void:
 func _on_stroke() -> void:
 	if id == "" or not bool(CtSettings.g("tl_enabled")):
 		return
-	_t.start(0.8)
+	_t.start(0.15)
 
 
 func flush_now() -> void:
@@ -91,7 +92,8 @@ func _enc(img: Image) -> PackedByteArray:
 func _out_size() -> Vector2i:
 	var d := _dims if _dims != Vector2i.ZERO else Vector2i(1280, 720)
 	var sh: float = [720.0, 1080.0, 1440.0][clampi(int(CtSettings.g("tl_res")), 0, 2)]
-	var k: float = sh / minf(d.x, d.y)
+	var side := float(RES_W[clampi(int(CtSettings.g("tl_res")), 0, 2)])
+	var k: float = minf(sh / minf(d.x, d.y), side / maxf(d.x, d.y))
 	return Vector2i(maxi(2, int(round(d.x * k / 2.0)) * 2), maxi(2, int(round(d.y * k / 2.0)) * 2))
 
 
@@ -118,14 +120,16 @@ func capture(sync := false) -> void:
 		_t.start(0.8)
 		return
 	var now := Time.get_ticks_msec()
-	var gap := 2500 * clampi(int(cv.doc_size.x) * int(cv.doc_size.y) / 2000000, 1, 4)
+	var gap := 500 * clampi(int(cv.doc_size.x) * int(cv.doc_size.y) / 2000000, 1, 4)
 	if _low_end():
 		gap *= 3
 	if not sync and now - _last_cap_ms < gap:
-		_t.start(1.0)
+		_t.start(maxf(0.05, (gap - (now - _last_cap_ms)) / 1000.0))
 		return
 	_last_cap_ms = now
-	var maxw := mini(int(RES_W[clampi(int(CtSettings.g("tl_res")), 0, 2)]), int(cv.doc_size.x))
+	var side := float(RES_W[clampi(int(CtSettings.g("tl_res")), 0, 2)])
+	var fit := minf(1.0, side / maxf(cv.doc_size.x, cv.doc_size.y))
+	var maxw := int(cv.doc_size.x * fit)
 	if _low_end():
 		maxw = mini(maxw, 640)
 	var img := cv.cover_image(maxi(64, maxw))
@@ -351,14 +355,16 @@ func export_to(dir: String, doc_name: String, fps: int, dur: int) -> String:
 	CtPaths.ensure()
 	DirAccess.make_dir_recursive_absolute(dir)
 	var nm := CtIO.export_name(doc_name)
-	var m := n if dur <= 0 else mini(n, fps * dur)
+	var hold := fps * HOLD_SEC
+	var body := n if dur <= 0 else maxi(2, fps * dur - hold)
+	var m := body + hold
 	var dur_s := float(m) / fps
 	var did := id
 	var osz := _out_size()
 	if OS.get_name() == "Android":
 		var tmpv := ProjectSettings.globalize_path("user://tl_tmp.mp4")
 		DirAccess.remove_absolute(tmpv)
-		var ok: bool = await _android_mp4(tmpv, dur_s, n, m, osz)
+		var ok: bool = await _android_mp4(tmpv, dur_s, n, m, osz, Callable(), body)
 		if ok and FileAccess.get_file_as_bytes(tmpv).size() > 2000:
 			var outp := _unique(dir, nm, "mp4")
 			DirAccess.copy_absolute(tmpv, outp)
@@ -370,7 +376,7 @@ func export_to(dir: String, doc_name: String, fps: int, dur: int) -> String:
 		DirAccess.remove_absolute(tmpv)
 	var tmp := ProjectSettings.globalize_path("user://tl_tmp.avi")
 	var err := await write_avi(tmp, m, func(i: int):
-		var src := int(round(float(i) * (n - 1) / maxf(1.0, m - 1.0)))
+		var src := mini(n - 1, int(round(float(i) * (n - 1) / maxf(1.0, body - 1.0))))
 		return CtCache.frame(did, src), _dims.x, _dims.y, 1)
 	var msg := ""
 	if err != "":
@@ -408,7 +414,7 @@ func _compose(b: PackedByteArray, osz: Vector2i) -> PackedByteArray:
 	return im.get_data()
 
 
-func _android_mp4(path: String, dur: float, n: int, m: int, osz: Vector2i, getter := Callable()) -> bool:
+func _android_mp4(path: String, dur: float, n: int, m: int, osz: Vector2i, getter := Callable(), body := 0) -> bool:
 	var MC = JavaClassWrapper.wrap("android.media.MediaCodec")
 	var MF = JavaClassWrapper.wrap("android.media.MediaFormat")
 	var MM = JavaClassWrapper.wrap("android.media.MediaMuxer")
@@ -425,7 +431,7 @@ func _android_mp4(path: String, dur: float, n: int, m: int, osz: Vector2i, gette
 	fmt.setInteger("color-format", 0x7F000789)
 	fmt.setInteger("bitrate", QUALITY_BPS[clampi(int(CtSettings.g("tl_quality")), 0, 3)])
 	fmt.setInteger("frame-rate", clampi(int(round(float(m) / dur)), 1, 60))
-	fmt.setInteger("i-frame-interval", 0)
+	fmt.setInteger("i-frame-interval", 1)
 	var codec = MC.createEncoderByType("video/avc")
 	if codec == null:
 		return false
@@ -441,8 +447,9 @@ func _android_mp4(path: String, dur: float, n: int, m: int, osz: Vector2i, gette
 	codec.start()
 	var st := {"track": -1, "started": false, "first": true, "k": 0, "step": dur * 1000000.0 / m}
 	var did := id
+	var span := body if body > 0 else m
 	for i in m:
-		var src := int(round(float(i) * (n - 1) / maxf(1.0, m - 1.0)))
+		var src := mini(n - 1, int(round(float(i) * (n - 1) / maxf(1.0, span - 1.0))))
 		var px: PackedByteArray = getter.call(i) if getter.is_valid() else _compose(CtCache.frame(did, src), osz)
 		if px.is_empty():
 			continue
@@ -452,7 +459,7 @@ func _android_mp4(path: String, dur: float, n: int, m: int, osz: Vector2i, gette
 			return false
 		canvas.drawBitmap(bmp, 0.0, 0.0, paint)
 		surface.unlockCanvasAndPost(canvas)
-		_drain(codec, muxer, info, st, 0)
+		_drain(codec, muxer, info, st, 10)
 		if i % 3 == 2:
 			await get_tree().process_frame
 	codec.signalEndOfInputStream()

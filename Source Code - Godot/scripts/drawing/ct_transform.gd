@@ -101,7 +101,7 @@ func cancel() -> void:
 	_kind = ""
 	if not cv._undo.is_empty() and cv._undo.back()["t"] == "px":
 		var e: Dictionary = cv._undo.pop_back()
-		(e["layer"] as CtLayer).image.copy_from(e["img"])
+		(e["layer"] as CtLayer).image.copy_from(cv._entry_img(e))
 		_l.texture.update(_l.image)
 		cv._request_render()
 		cv.history_changed.emit()

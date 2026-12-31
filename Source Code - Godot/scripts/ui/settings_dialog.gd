@@ -1044,6 +1044,7 @@ static func _about(host: Node, b: VBoxContainer, canvas: DrawCanvas) -> void:
 	rt.add_theme_color_override("default_color", CtUi.DIM)
 	rt.text = "CreTsu It's my old project 2024 discontinued, and now I'm make it a new one. Reference: ProCraft (MIT License).\n[b]IT'S NOT PROCREATE![/b]"
 	b.add_child(CtDialog._pad(rt, 16, 4, 16, 8))
+	_source(b)
 	var g := CtUi.group(b)
 	var home := func(): _redraw(b, func(): _about(host, b, canvas))
 	if not CtPremium.is_premium_active():
@@ -1067,6 +1068,31 @@ static func _about(host: Node, b: VBoxContainer, canvas: DrawCanvas) -> void:
 			CtSettings.reset()
 			if canvas != null:
 				CtSettings.apply(canvas), true))
+
+
+const SOURCE_URL := "https://github.com/Rationatsu/CreTsu"
+
+
+static func _source(b: VBoxContainer) -> void:
+	CtUi.header(b, "Source Code")
+	var g := CtUi.group(b)
+	var h := CtUi._row(g, "GitHub\ngithub.com/Rationatsu/CreTsu", 58)
+	var ic := TextureRect.new()
+	ic.texture = CtTheme.icon("github")
+	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ic.custom_minimum_size = Vector2(30, 30)
+	ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	ic.modulate = CtTheme.TXT
+	ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(ic)
+	h.move_child(ic, 0)
+	(h.get_child(1) as Label).add_theme_font_size_override("font_size", 14)
+	var go := CtDialog.label("›", 22, CtUi.DIM, false, false)
+	go.autowrap_mode = TextServer.AUTOWRAP_OFF
+	go.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	h.add_child(go)
+	CtUi.tap(h, func(): OS.shell_open(SOURCE_URL))
 
 
 const PAYPAL_URL := "https://www.paypal.com/paypalme/hikarurationatsu"

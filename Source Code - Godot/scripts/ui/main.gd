@@ -208,6 +208,9 @@ func _make_gallery() -> void:
 
 
 func _new_doc(doc_name: String, size: Vector2i, animated: bool) -> void:
+	if CtPerf.tier() >= 2 and maxi(size.x, size.y) > 2048:
+		size = Vector2i((Vector2(size) * (2048.0 / maxi(size.x, size.y))).round())
+		_toast.call_deferred("RAM kecil: ukuran kanvas dibatasi 2048 px.")
 	cur_id = CtStore.new_id(doc_name)
 	cur_name = doc_name
 	canvas.new_document(size, animated)
@@ -216,19 +219,33 @@ func _new_doc(doc_name: String, size: Vector2i, animated: bool) -> void:
 	timelapse.begin(cur_id)
 
 
+var _importing := false
+
+
 func _import_doc(path: String) -> void:
 	if path.get_extension().to_lower() in CtVideo.VIDEO_EXT:
 		CtVideo.import_video(self, path)
 		return
+	if _importing:
+		return
+	_importing = true
 	CtCache.purge_ram()
 	canvas.free_caches()
-	var r := CtIO.import_file(path)
-	if r.has("error"):
-		gallery.say(r["error"])
+	CtStore.flush()
+	var cap: int = [CtPsd.MAX_SIDE, 2560, 1600][CtPerf.tier()]
+	var nm := path.get_file().get_basename()
+	var id := CtStore.new_id(nm)
+	var err := [""]
+	await CtBusy.run(self, func():
+		var r := CtIO.import_file(path, cap)
+		if r.has("error"):
+			err[0] = r["error"]
+		else:
+			CtStore.save_raw(id, nm, r["doc"]), CtI18n.t("Mengimpor..."))
+	_importing = false
+	if err[0] != "":
+		gallery.say(err[0])
 		return
-	var id := CtStore.new_id(path.get_file().get_basename())
-	CtStore.save_raw(id, path.get_file().get_basename(), r["doc"])
-	r.clear()
 	_open_doc(id)
 
 
@@ -302,13 +319,13 @@ func _autosave_tick() -> void:
 	if canvas._drawing or not canvas._touches.is_empty():
 		_autosave.start(4.0)
 		return
-	_save_doc()
+	_save_doc(true)
 	_autosave.start(_autosave_interval())
 
 
-func _save_doc() -> void:
+func _save_doc(background := false) -> void:
 	if cur_id != "" and editor.visible and canvas.root != null and not canvas.playing:
-		CtStore.save(cur_id, cur_name, canvas)
+		CtStore.save(cur_id, cur_name, canvas, background)
 		dirty = false
 
 
@@ -509,8 +526,11 @@ func _notification(what: int) -> void:
 		_recheck_storage()
 	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		pass
+	if what == NOTIFICATION_OS_MEMORY_WARNING and canvas != null:
+		_low_memory()
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
 		_save_doc()
+		CtStore.flush()
 		CtNotify.touch(cur_name, what == NOTIFICATION_WM_CLOSE_REQUEST)
 		CtSettings.save_all()
 		if what == NOTIFICATION_WM_CLOSE_REQUEST:
@@ -518,7 +538,18 @@ func _notification(what: int) -> void:
 			get_tree().quit()
 
 
+func _low_memory() -> void:
+	canvas.trim_memory()
+	CtCache.purge_ram()
+	CtStore._thumb_cache.clear()
+
+
 func _on_back_pressed() -> void:
+	if _exporting:
+		return
+	if CtImportLayer.inst != null and is_instance_valid(CtImportLayer.inst):
+		CtImportLayer.inst.close()
+		return
 	if CtStudio.inst != null and is_instance_valid(CtStudio.inst):
 		if not CtVideo.exporting:
 			CtStudio.inst.close()
@@ -894,7 +925,7 @@ func _build_ui() -> void:
 	file_dialog.use_native_dialog = true
 	file_dialog.use_native_dialog = true
 	file_dialog.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp ; Gambar"])
-	file_dialog.file_selected.connect(func(p: String): canvas.import_image(p))
+	file_dialog.file_selected.connect(func(p: String): CtImportLayer.open(self, p))
 	editor.add_child(file_dialog)
 
 
@@ -1652,7 +1683,7 @@ func _actions_menu_old() -> void:
 		{"label": "Impor gambar / .retsu", "icon": "tabimport", "cb": func():
 			if OS.get_name() == "Android":
 				var Media = load("res://scripts/ui/ct_media.gd")
-				Media.open(self, Media.IMG, func(p: String): canvas.import_image(p), func(): file_dialog.popup_centered(Vector2i(800, 500)))
+				Media.open(self, Media.IMG, func(p: String): CtImportLayer.open(self, p), func(): file_dialog.popup_centered(Vector2i(800, 500)))
 			else:
 				file_dialog.popup_centered(Vector2i(800, 500))},
 		{"label": "Simpan karya", "icon": "saveload", "cb": func():
@@ -1762,16 +1793,27 @@ func _recheck_storage() -> void:
 		gallery.say("Data dipindah ke Documents/CreTsu")
 
 
+var _exporting := false
+
+
 func _export(fmt: String) -> void:
-	_toast("Menyiapkan %s..." % fmt.to_upper())
+	if _exporting:
+		return
+	_exporting = true
+	var busy := CtBusy.open(self, CtI18n.t("Menyiapkan %s...") % fmt.to_upper())
+	await get_tree().process_frame
+	await get_tree().process_frame
 	var img := await canvas.render_image()
-	var doc := canvas.serialize() if fmt == "psd" else {}
-	_save_doc()
+	var doc := canvas.serialize(true) if fmt == "psd" else {}
+	_save_doc(true)
+	CtBusy.close(busy)
+	_exporting = false
 	CtIO.export_flow(self, img, doc, cur_name, fmt, _toast, cur_id)
 
 
 func _export_retsu() -> void:
 	_save_doc()
+	CtStore.flush()
 	var bytes := FileAccess.get_file_as_bytes(CtPaths.project_file(cur_id))
 	CtIO.deliver(self, bytes, cur_name, "retsu", _toast)
 
